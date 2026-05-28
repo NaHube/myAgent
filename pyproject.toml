@@ -9,11 +9,12 @@ requires-python = ">=3.12"
 dependencies = [
     "openai>=2.0.0",
     "python-dotenv>=1.0.1",
+    "rich>=13.7.1",
 ]
 
 [project.scripts]
 myAgent = "main:main"
 
 [tool.setuptools]
-py-modules = ["main", "myAgent"]
 packages = ["tools"]
+py-modules = ["main", "myAgent", "context"]

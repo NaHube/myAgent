@@ -61,10 +61,10 @@ class ReadToolTests(unittest.TestCase):
 
         self.assertEqual(result, "2: two\n3: three")
 
-    def test_default_tools_include_read_tool(self) -> None:
+    def test_default_tools_do_not_include_read_tool(self) -> None:
         tool_names = [tool.name for tool in get_default_tools()]
 
-        self.assertIn("read", tool_names)
+        self.assertNotIn("read", tool_names)
 
 
 if __name__ == "__main__":

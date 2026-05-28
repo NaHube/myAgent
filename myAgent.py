@@ -3,6 +3,7 @@ import json
 import os
 from typing import Any
 
+from context import ContextManager
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -20,9 +21,23 @@ class MyAgent:
             api_key=self.api_key,
             base_url=self.base_url,
         )
+        self.summary_model_id = self.model_id
+        self.summary_prompt = (
+            "Summarize the earlier conversation history for future turns. "
+            "Preserve user goals, constraints, decisions, unresolved questions, "
+            "and important tool results. Keep it concise and factual."
+        )
         self.messages: list[dict[str, Any]] = []
         self.tools = list(tools) if tools is not None else get_default_tools()
         self.tool_map = {tool.name: tool for tool in self.tools}
+        self.context_manager = ContextManager(
+            snip_threshold_tokens=30000,
+            summarize_threshold_tokens=60000,
+            snip_keep_last_lines=3,
+            keep_recent=8,
+            summary_request_text="Please use the following summary of earlier context.",
+            summarizer=self._summarize_messages,
+        )
 
     def _require_env(self, key: str) -> str:
         value = os.getenv(key)
@@ -96,12 +111,39 @@ class MyAgent:
             return result
         return json.dumps(result, ensure_ascii=True)
 
+    def _summarize_messages(self, head_messages: list[dict[str, Any]]) -> str:
+        response = self.client.responses.create(
+            model=self.summary_model_id,
+            input=[
+                {
+                    "type": "message",
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": self.summary_prompt,
+                        }
+                    ],
+                },
+                *copy.deepcopy(head_messages),
+            ],
+            store=False,
+        )
+        summary_text = getattr(response, "output_text", "")
+        if not summary_text:
+            raise RuntimeError("Responses API returned no summary text.")
+        return summary_text
+
+    def compact(self) -> None:
+        self.context_manager.summarize(self.messages)
+
     def chat(self, message: str, max_turns: int | None = None) -> str | None:
         self.full_message("user", message)
 
         turns = 0
 
         while True:
+            self.context_manager.maybe_compress(self.messages)
             response = self.client.responses.create(
                 model=self.model_id,
                 input=copy.deepcopy(self.messages),

@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from context import ContextManager
 from myAgent import MyAgent
 
 
@@ -63,8 +64,12 @@ class MyAgentTests(unittest.TestCase):
             base_url="https://example.com/v1",
         )
         self.assertEqual(agent.model_id, "gpt-test")
+        self.assertEqual(agent.summary_model_id, "gpt-test")
         self.assertEqual(agent.messages, [])
         self.assertEqual(agent.tools, [])
+        self.assertIsInstance(agent.context_manager, ContextManager)
+        self.assertIs(agent.context_manager.summarizer.__self__, agent)
+        self.assertIs(agent.context_manager.summarizer.__func__, MyAgent._summarize_messages)
 
     @patch.dict(
         os.environ,
@@ -102,6 +107,81 @@ class MyAgentTests(unittest.TestCase):
         clear=True,
     )
     @patch("myAgent.OpenAI")
+    def test_summarize_messages_calls_responses_api_with_prompt_and_head_messages(
+        self,
+        openai_cls: Mock,
+    ) -> None:
+        fake_client = Mock()
+        fake_client.responses.create.return_value = SimpleNamespace(
+            output_text="condensed history",
+            output=[],
+        )
+        openai_cls.return_value = fake_client
+        agent = MyAgent(tools=[])
+        head_messages = [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "first request"}],
+            }
+        ]
+
+        result = agent._summarize_messages(head_messages)
+
+        self.assertEqual(result, "condensed history")
+        fake_client.responses.create.assert_called_once_with(
+            model="gpt-test",
+            input=[
+                {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": agent.summary_prompt}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "first request"}],
+                },
+            ],
+            store=False,
+        )
+
+    @patch.dict(
+        os.environ,
+        {
+            "MODEL_ID": "gpt-test",
+            "BASE_URL": "https://example.com/v1",
+            "API_KEY": "test-key",
+        },
+        clear=True,
+    )
+    @patch("myAgent.OpenAI")
+    def test_compact_triggers_explicit_summary_compression(self, openai_cls: Mock) -> None:
+        agent = MyAgent(tools=[])
+        agent.messages = [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": f"message-{index}"}],
+            }
+            for index in range(10)
+        ]
+        agent.context_manager = Mock()
+
+        agent.compact()
+
+        agent.context_manager.summarize.assert_called_once_with(agent.messages)
+
+    @patch.dict(
+        os.environ,
+        {
+            "MODEL_ID": "gpt-test",
+            "BASE_URL": "https://example.com/v1",
+            "API_KEY": "test-key",
+        },
+        clear=True,
+    )
+    @patch("myAgent.OpenAI")
     @patch("builtins.print")
     def test_chat_returns_text_when_model_does_not_call_tools(
         self,
@@ -122,10 +202,12 @@ class MyAgentTests(unittest.TestCase):
         openai_cls.return_value = fake_client
         tool = FakeTool()
         agent = MyAgent(tools=[tool])
+        agent.context_manager = Mock()
 
         reply = agent.chat("hello")
 
         self.assertEqual(reply, "hello back")
+        agent.context_manager.maybe_compress.assert_called_once_with(agent.messages)
         fake_client.responses.create.assert_called_once_with(
             model="gpt-test",
             input=[
@@ -200,12 +282,14 @@ class MyAgentTests(unittest.TestCase):
         openai_cls.return_value = fake_client
         tool = FakeTool()
         agent = MyAgent(tools=[tool])
+        agent.context_manager = Mock()
 
         reply = agent.chat("hello")
 
         self.assertEqual(reply, "done")
         self.assertEqual(tool.calls, [{"command": "echo hi"}])
         self.assertEqual(fake_client.responses.create.call_count, 2)
+        self.assertEqual(agent.context_manager.maybe_compress.call_count, 2)
         self.assertEqual(
             fake_client.responses.create.call_args_list[1].kwargs["input"],
             [
@@ -310,6 +394,7 @@ class MyAgentTests(unittest.TestCase):
         openai_cls.return_value = fake_client
         tool = FailingTool()
         agent = MyAgent(tools=[tool])
+        agent.context_manager = Mock()
 
         reply = agent.chat("read the file")
 
@@ -318,6 +403,7 @@ class MyAgentTests(unittest.TestCase):
             "I could not read that file because the tool reported file not found.",
         )
         self.assertEqual(fake_client.responses.create.call_count, 2)
+        self.assertEqual(agent.context_manager.maybe_compress.call_count, 2)
         self.assertEqual(
             fake_client.responses.create.call_args_list[1].kwargs["input"],
             [
